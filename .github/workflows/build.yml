@@ -17,12 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        variant: ["Vanilla", "KernelSU Next", "KernelSU Next + SUSFS"] # Primitive values only
+        variant: ["KernelSU Next + SUSFS"] # Primitive values only
 
     steps:
     - uses: actions/checkout@v4
       with:
-        repository: wonderful-mobile/android_kernel_samsung_a23xq
+        repository: minecraftsergio211-hub/android_kernel_samsung_a23xq
         path: kernel_root
         ref: ${{ github.event.inputs.BRANCH }}
         show-progress: false
@@ -49,6 +49,29 @@ jobs:
       run: |
         sudo rm /etc/localtime
         sudo ln -s /usr/share/zoneinfo/Asia/Bangkok /etc/localtime
+
+    - name: Add NetHunter config
+      run: |
+        cat >> arch/arm64/configs/wonderful_defconfig <<'EOF'
+        CONFIG_USB_CONFIGFS_F_HID=y
+        CONFIG_USB_CONFIGFS_RNDIS=y
+        CONFIG_USB_CONFIGFS_ECM=y
+        CONFIG_USB_CONFIGFS_ACM=y
+        CONFIG_USB_CONFIGFS_F_FS=y
+        CONFIG_USB_CONFIGFS_MASS_STORAGE=y
+        CONFIG_MAC80211=y
+        CONFIG_WLAN_VENDOR_ATH=y
+        CONFIG_WLAN_VENDOR_RALINK=y
+        CONFIG_WLAN_VENDOR_REALTEK=y
+        CONFIG_WLAN_VENDOR_MEDIATEK=y
+        CONFIG_RT2X00=y
+        CONFIG_ATH9K_HTC=y
+        CONFIG_CARL9170=y
+        CONFIG_RT2800USB=y
+        CONFIG_RTL8187=y
+        CONFIG_MT7601U=y
+        EOF
+      working-directory: kernel_root
 
     - name: Build kernel - ${{ matrix.variant }}
       id: buildKernel
