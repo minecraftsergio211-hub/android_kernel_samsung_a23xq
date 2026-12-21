@@ -1,0 +1,195 @@
+name: Build wonderful kernel (v3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      BRANCH:
+        description: Kernel branch
+        default: 'wonderful-fourteen'
+        required: true
+      DEFCONFIG:
+        description: Defconfig
+        default: 'wonderful_defconfig'
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: ["Vanilla"] # Primitive values only
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: minecraftsergio211-hub/android_kernel_samsung_a23xq
+        path: kernel_root
+        ref: ${{ github.event.inputs.BRANCH }}
+        show-progress: false
+        fetch-depth: 1
+
+    - name: Prepare dependencies
+      run: |
+        sudo apt update -y
+        sudo apt install bc cpio flex bison aptitude git python-is-python3 tar perl wget curl lz4 -y
+        sudo aptitude install libssl-dev -y
+
+    - name: Fetch toolchains
+      run: |
+        mkdir toolchain
+        cd toolchain
+        git clone --depth=1 https://github.com/rsuntk/toolchains.git -b androidcc-4.9 google
+        mkdir clang-12.0.7
+        cd clang-12.0.7
+        wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12L-security-release/clang-r416183b1.tar.gz
+        tar -xvf *
+      working-directory: kernel_root
+
+    - name: Prepare timezone fix
+      run: |
+        sudo rm /etc/localtime
+        sudo ln -s /usr/share/zoneinfo/Asia/Bangkok /etc/localtime
+
+    - name: Add NetHunter config (v3)
+      run: |
+        cat >> arch/arm64/configs/wonderful_defconfig <<'EOF'
+        # --- USB gadget (HID/BadUSB, networking, mass storage) — from v1, confirmed working ---
+        CONFIG_USB_CONFIGFS_F_HID=y
+        CONFIG_USB_CONFIGFS_RNDIS=y
+        CONFIG_USB_CONFIGFS_ECM=y
+        CONFIG_USB_CONFIGFS_ACM=y
+        CONFIG_USB_CONFIGFS_F_FS=y
+        CONFIG_USB_CONFIGFS_MASS_STORAGE=y
+
+        # --- Wireless core + external adapter drivers — from v1, confirmed working ---
+        CONFIG_MAC80211=y
+        CONFIG_WLAN_VENDOR_ATH=y
+        CONFIG_WLAN_VENDOR_RALINK=y
+        CONFIG_WLAN_VENDOR_REALTEK=y
+        CONFIG_WLAN_VENDOR_MEDIATEK=y
+        CONFIG_RT2X00=y
+        CONFIG_ATH9K_HTC=y
+        CONFIG_CARL9170=y
+        CONFIG_RT2800USB=y
+        CONFIG_RTL8187=y
+        CONFIG_MT7601U=y
+
+        # --- Additional Wi-Fi adapter chipsets (untested individually, same family as v1 drivers) ---
+        CONFIG_WLAN_VENDOR_ZYDAS=y
+        CONFIG_WLAN_VENDOR_ATMEL=y
+        CONFIG_ATH_COMMON=y
+        CONFIG_ATH6KL=y
+        CONFIG_ATH6KL_USB=y
+        CONFIG_RTLWIFI=y
+        CONFIG_RTLWIFI_USB=y
+        CONFIG_RTL8192CU=y
+        CONFIG_ZD1211RW=y
+
+        # --- Netfilter / iptables / NAT / bridging / tunnels ---
+        CONFIG_NETFILTER=y
+        CONFIG_NETFILTER_ADVANCED=y
+        CONFIG_NETFILTER_NETLINK=y
+        CONFIG_NF_CONNTRACK=y
+        CONFIG_NF_CONNTRACK_FTP=y
+        CONFIG_NF_NAT=y
+        CONFIG_NF_NAT_FTP=y
+        CONFIG_NETFILTER_XT_TARGET_LOG=y
+        CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
+        CONFIG_NETFILTER_XT_TARGET_REDIRECT=y
+        CONFIG_NETFILTER_XT_MATCH_STATE=y
+        CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
+        CONFIG_IP_NF_IPTABLES=y
+        CONFIG_IP_NF_FILTER=y
+        CONFIG_IP_NF_TARGET_REJECT=y
+        CONFIG_IP_NF_NAT=y
+        CONFIG_IP_NF_TARGET_MASQUERADE=y
+        CONFIG_IP_NF_MANGLE=y
+        CONFIG_IP_NF_RAW=y
+        CONFIG_IP_NF_ARPTABLES=y
+        CONFIG_IP6_NF_IPTABLES=y
+        CONFIG_IP6_NF_FILTER=y
+        CONFIG_IP6_NF_NAT=y
+        CONFIG_IP6_NF_MANGLE=y
+        CONFIG_BRIDGE=y
+        CONFIG_BRIDGE_NETFILTER=y
+        CONFIG_VLAN_8021Q=y
+        CONFIG_TUN=y
+        CONFIG_PPP=y
+        CONFIG_PPPOE=y
+        CONFIG_PPP_ASYNC=y
+        CONFIG_PPP_MPPE=y
+
+        # NOTE: Bluetooth (CONFIG_BT*) intentionally left out — confirmed bootloop cause in v2.
+        # NOTE: CONFIG_SYSVIPC and namespaces (CONFIG_USER_NS/CONFIG_NAMESPACES/etc.) intentionally
+        # left out — untested, SYSVIPC changes task_struct layout which is the same class of change
+        # that broke Wi-Fi/touch module matching in the very first build attempt.
+        EOF
+      working-directory: kernel_root
+
+    - name: Build kernel - ${{ matrix.variant }}
+      id: buildKernel
+      run: |
+        CLANG_VERSION=12.0.7 && echo "CLANG_VERSION=$CLANG_VERSION" >> $GITHUB_ENV
+        export CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y
+        export PATH=$(pwd)/toolchain/clang-`echo $CLANG_VERSION`/bin:$PATH
+        export CROSS_COMPILE=$(pwd)/toolchain/google/bin/aarch64-linux-android-
+        export CLANG_TRIPLE=aarch64-linux-gnu-
+        export KBUILD_BUILD_USER="Runner"
+        export KBUILD_BUILD_HOST="GitHubActions"
+        export BUILD_START=`date`
+        export IS_CI=true
+        export DEFCONFIG="wonderful_defconfig"
+        export DEVICE="a23xq"
+        export DEVICE_ID="A23 5G"
+        export PROJECT_VERSION="0.8"
+        export LLVM=1
+        export LLVM_IAS=1
+        
+        # Conditional logic for environment variables
+        if [[ "${{ matrix.variant }}" == "KernelSU Next" ]]; then
+          export KERNELSU=true
+          export SUSFS4KSU=false
+          ZIP_SUFFIX="-NEXT"
+        elif [[ "${{ matrix.variant }}" == "KernelSU Next + SUSFS" ]]; then
+          export KERNELSU=true
+          export SUSFS4KSU=true
+          ZIP_SUFFIX="-SuSFS"
+        else
+          export KERNELSU=false
+          export SUSFS4KSU=false
+          ZIP_SUFFIX="-Vanilla"
+        fi
+        DATE=$(date +'%Y%m%d%H%M%S')
+        GITSHA=$(git rev-parse --short HEAD)
+        PROJECT_NAME="Wonderful-${PROJECT_VERSION}-${DEVICE}"
+
+        bash $(pwd)/build.sh kernel --jobs $(nproc --all) `echo $DEFCONFIG`
+
+        echo ""
+        echo "===================================================="
+        strings out/arch/arm64/boot/Image | grep "Linux version"
+        echo "===================================================="
+
+        mv out/.config out/build_config.txt
+        gitsha1=$(git rev-parse --short HEAD)
+        buildDetails="`make kernelversion`-`echo $DEVICE`_`echo $gitsha1`-`date +'%Y%m%d%H%M%S'`$ZIP_SUFFIX" && echo "buildDetails=$buildDetails" >> $GITHUB_ENV
+        ZIP_FMT="${PROJECT_NAME}-${GITSHA}-${DATE}${ZIP_SUFFIX}" && echo "ZIP_FMT=$ZIP_FMT" >> $GITHUB_ENV
+      working-directory: kernel_root
+
+    - name: Disable AnyKernel3 device check
+      run: |
+        sed -i 's/do.devicecheck=1/do.devicecheck=0/' AnyKernel3/anykernel.sh
+      working-directory: kernel_root
+
+    - name: Upload config
+      uses: actions/upload-artifact@v4
+      with:
+        name: Config-${{ env.ZIP_FMT }}
+        path: kernel_root/out/build_config.txt
+
+    - name: Upload AnyKernel3
+      uses: actions/upload-artifact@v4
+      with:
+        name: AnyKernel3-${{ env.ZIP_FMT }}
+        path: kernel_root/AnyKernel3/*
+        compression-level: 9
