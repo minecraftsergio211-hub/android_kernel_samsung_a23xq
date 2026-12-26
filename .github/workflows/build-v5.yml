@@ -1,0 +1,153 @@
+name: Build wonderful kernel (v5)
+
+on:
+  workflow_dispatch:
+    inputs:
+      BRANCH:
+        description: Kernel branch
+        default: 'wonderful-fourteen'
+        required: true
+      DEFCONFIG:
+        description: Defconfig
+        default: 'wonderful_defconfig'
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: ["KernelSU Next + SUSFS"] # Primitive values only
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: minecraftsergio211-hub/android_kernel_samsung_a23xq
+        path: kernel_root
+        ref: ${{ github.event.inputs.BRANCH }}
+        show-progress: false
+        fetch-depth: 1
+
+    - name: Prepare dependencies
+      run: |
+        sudo apt update -y
+        sudo apt install bc cpio flex bison aptitude git python-is-python3 tar perl wget curl lz4 -y
+        sudo aptitude install libssl-dev -y
+
+    - name: Fetch toolchains
+      run: |
+        mkdir toolchain
+        cd toolchain
+        git clone --depth=1 https://github.com/rsuntk/toolchains.git -b androidcc-4.9 google
+        mkdir clang-12.0.7
+        cd clang-12.0.7
+        wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12L-security-release/clang-r416183b1.tar.gz
+        tar -xvf *
+      working-directory: kernel_root
+
+    - name: Prepare timezone fix
+      run: |
+        sudo rm /etc/localtime
+        sudo ln -s /usr/share/zoneinfo/Asia/Bangkok /etc/localtime
+
+    - name: Add NetHunter config (v5 - same as v1 + verified RT5370 only)
+      run: |
+        cat >> arch/arm64/configs/wonderful_defconfig <<'EOF'
+        # --- USB gadget (HID/BadUSB, networking, mass storage) — from v1, confirmed working ---
+        CONFIG_USB_CONFIGFS_F_HID=y
+        CONFIG_USB_CONFIGFS_RNDIS=y
+        CONFIG_USB_CONFIGFS_ECM=y
+        CONFIG_USB_CONFIGFS_ACM=y
+        CONFIG_USB_CONFIGFS_F_FS=y
+        CONFIG_USB_CONFIGFS_MASS_STORAGE=y
+
+        # --- Wireless core — from v1, confirmed working ---
+        CONFIG_MAC80211=y
+        CONFIG_WLAN_VENDOR_ATH=y
+        CONFIG_WLAN_VENDOR_RALINK=y
+        CONFIG_WLAN_VENDOR_REALTEK=y
+        CONFIG_WLAN_VENDOR_MEDIATEK=y
+        CONFIG_ATH9K_HTC=y
+        CONFIG_CARL9170=y
+        CONFIG_RTL8187=y
+        CONFIG_MT7601U=y
+
+        # --- RT5370 (Ralink rt2800usb family) — ONLY the symbols that actually exist in
+        # drivers/net/wireless/ralink/rt2x00/Kconfig, verified by reading the file directly.
+        # RT2800USB's own "select" lines pull in RT2800_LIB, RT2X00_LIB_USB,
+        # RT2X00_LIB_FIRMWARE, RT2X00_LIB_CRYPTO and CRC_CCITT automatically — we do not
+        # set those ourselves, since Kconfig handles that via select when RT2800USB=y
+        # actually takes (no invented symbol names this time).
+        CONFIG_RT2X00=y
+        CONFIG_RT2800USB=y
+        CONFIG_RT2800USB_RT53XX=y
+        EOF
+      working-directory: kernel_root
+
+    - name: Build kernel - ${{ matrix.variant }}
+      id: buildKernel
+      run: |
+        CLANG_VERSION=12.0.7 && echo "CLANG_VERSION=$CLANG_VERSION" >> $GITHUB_ENV
+        export CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y
+        export PATH=$(pwd)/toolchain/clang-`echo $CLANG_VERSION`/bin:$PATH
+        export CROSS_COMPILE=$(pwd)/toolchain/google/bin/aarch64-linux-android-
+        export CLANG_TRIPLE=aarch64-linux-gnu-
+        export KBUILD_BUILD_USER="Runner"
+        export KBUILD_BUILD_HOST="GitHubActions"
+        export BUILD_START=`date`
+        export IS_CI=true
+        export DEFCONFIG="wonderful_defconfig"
+        export DEVICE="a23xq"
+        export DEVICE_ID="A23 5G"
+        export PROJECT_VERSION="0.8"
+        export LLVM=1
+        export LLVM_IAS=1
+        
+        # Conditional logic for environment variables
+        if [[ "${{ matrix.variant }}" == "KernelSU Next" ]]; then
+          export KERNELSU=true
+          export SUSFS4KSU=false
+          ZIP_SUFFIX="-NEXT"
+        elif [[ "${{ matrix.variant }}" == "KernelSU Next + SUSFS" ]]; then
+          export KERNELSU=true
+          export SUSFS4KSU=true
+          ZIP_SUFFIX="-SuSFS"
+        else
+          export KERNELSU=false
+          export SUSFS4KSU=false
+          ZIP_SUFFIX="-Vanilla"
+        fi
+        DATE=$(date +'%Y%m%d%H%M%S')
+        GITSHA=$(git rev-parse --short HEAD)
+        PROJECT_NAME="Wonderful-${PROJECT_VERSION}-${DEVICE}"
+
+        bash $(pwd)/build.sh kernel --jobs $(nproc --all) `echo $DEFCONFIG`
+
+        echo ""
+        echo "===================================================="
+        strings out/arch/arm64/boot/Image | grep "Linux version"
+        echo "===================================================="
+
+        mv out/.config out/build_config.txt
+        gitsha1=$(git rev-parse --short HEAD)
+        buildDetails="`make kernelversion`-`echo $DEVICE`_`echo $gitsha1`-`date +'%Y%m%d%H%M%S'`$ZIP_SUFFIX" && echo "buildDetails=$buildDetails" >> $GITHUB_ENV
+        ZIP_FMT="${PROJECT_NAME}-${GITSHA}-${DATE}${ZIP_SUFFIX}" && echo "ZIP_FMT=$ZIP_FMT" >> $GITHUB_ENV
+      working-directory: kernel_root
+
+    - name: Disable AnyKernel3 device check
+      run: |
+        sed -i 's/do.devicecheck=1/do.devicecheck=0/' AnyKernel3/anykernel.sh
+      working-directory: kernel_root
+
+    - name: Upload config
+      uses: actions/upload-artifact@v4
+      with:
+        name: Config-${{ env.ZIP_FMT }}
+        path: kernel_root/out/build_config.txt
+
+    - name: Upload AnyKernel3
+      uses: actions/upload-artifact@v4
+      with:
+        name: AnyKernel3-${{ env.ZIP_FMT }}
+        path: kernel_root/AnyKernel3/*
+        compression-level: 9
